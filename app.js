@@ -21,6 +21,26 @@ const QUICK = [
   { pkg: "org.khanacademy.android", name: "Khan Academy" }, { pkg: "com.android.chrome", name: "Chrome" }
 ];
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+let unread = 0;
+const beep = () => { try { const Ctx = window.AudioContext || window.webkitAudioContext, a = new Ctx(), o = a.createOscillator(), g = a.createGain(); o.connect(g); g.connect(a.destination); o.frequency.value = 880; g.gain.value = 0.15; o.start(); o.stop(a.currentTime + 0.25); } catch (e) {} };
+const notify = (title, body) => {
+  unread++; document.title = "(" + unread + ") FocusClass"; beep();
+  try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch (e) {}
+  if ("Notification" in window && Notification.permission === "granted" && "serviceWorker" in navigator) {
+    navigator.serviceWorker.ready.then(r => r.showNotification(title, { body, icon: "icon-192.png", badge: "icon-192.png", tag: "fc-" + Date.now() })).catch(() => {});
+  }
+};
+window.addEventListener("focus", () => { unread = 0; document.title = "FocusClass"; });
+const notifCard = () => `<div class="card"><h3>Notifications</h3><p class="mut">Get a sound and a pop-up when a request or security alert arrives. It works while this website is open, even in another tab. It cannot notify you when the website is closed (that needs a paid Firebase plan).</p><button id="notif" class="alt">${"Notification" in window && Notification.permission === "granted" ? "Notifications are on" : "Turn on notifications"}</button></div>`;
+const bindNotif = () => {
+  const b = $("notif"); if (!b) return;
+  b.onclick = async () => {
+    if (!("Notification" in window)) return alert("This browser does not support pop-up notifications. You will still hear a sound and see a count in the tab title.");
+    const p = await Notification.requestPermission();
+    b.textContent = p === "granted" ? "Notifications are on" : "Blocked: allow notifications in your browser settings";
+    if (p === "granted") notify("Notifications are on", "You will see requests and alerts here.");
+  };
+};
 const MINS = [5, 10, 15, 20, 30, 45, 60, 90];
 const pausePicker = pfx => `<select id="${pfx}m">${MINS.map(m => `<option value="${m}">${m} minutes</option>`).join("")}<option value="custom">Custom...</option></select><input id="${pfx}c" type="number" min="1" max="600" placeholder="Minutes (1 to 600)" style="display:none">`;
 const bindPicker = pfx => { const sel = $(pfx + "m"); if (sel) sel.onchange = () => { $(pfx + "c").style.display = sel.value === "custom" ? "" : "none"; }; };
@@ -87,7 +107,8 @@ function teacher(u) {
       ${list.length ? `<select id="pick">${list.map(c => `<option value="${c.id}" ${c.id === cur ? "selected" : ""}>${esc(c.name)} (${c.id})${c.teacherUid === u.uid ? "" : " - co-teacher"}</option>`).join("")}</select>` : `<p class="mut">No class yet. Create your first one.</p>`}
       ${reg === false ? `<p class="mut">To create classes, enter the teacher invite code from the project owner (only once).</p><input id="invite" placeholder="Teacher invite code"><button id="regbtn">Verify</button>`
         : reg === true ? `<input id="cname" placeholder="New class name (e.g. Grade 10 - Math)"><button id="mk">Create class</button>` : ""}</div>
-      <div class="card"><h3>Your teacher ID</h3><p class="mut">Give this to a teacher who will co-manage one of your classes.</p><input readonly value="${u.uid}" onclick="this.select()"></div><div id="cls"></div>`;
+      ${notifCard()}<div class="card"><h3>Your teacher ID</h3><p class="mut">Give this to a teacher who will co-manage one of your classes.</p><input readonly value="${u.uid}" onclick="this.select()"></div><div id="cls"></div>`;
+    bindNotif();
     if ($("regbtn")) $("regbtn").onclick = async () => {
       try { await setDoc(doc(db, "teachers", u.uid), { invite: $("invite").value.trim(), email: u.email }); reg = true; render(); }
       catch (e) { alert("Could not verify. Check the invite code, and that the Firestore rules are published.\n\nDetails: " + e.message); }
@@ -307,7 +328,7 @@ function openClass(u, id, isOwner = true) {
   const draw = () => {
     if (!C || !$("cls")) return;
     const paused = C.pauseUntil > Date.now(), pend = reqs.filter(r => r.status === "pending");
-    $("cls").innerHTML = `<div class="tabs"><button data-tab="over">Overview</button><button data-tab="set">Settings</button><button data-tab="stu">Students</button></div><div class="tabp" data-t="over"><div id="att"></div>${announceCard()}<div class="card"><div class="mut">Class code (share with president and Android students)</div><div class="code">${id}</div>
+    $("cls").innerHTML = `<div class="tabs"><button data-tab="over">Overview${reqs.filter(r => r.status === "pending").length ? " (" + reqs.filter(r => r.status === "pending").length + ")" : ""}</button><button data-tab="set">Settings</button><button data-tab="stu">Students</button></div><div class="tabp" data-t="over"><div id="att"></div>${announceCard()}<div class="card"><div class="mut">Class code (share with president and Android students)</div><div class="code">${id}</div>
       <p>Status: <b>${!C.enabled ? "OFF" : paused ? "Paused until " + new Date(C.pauseUntil).toLocaleTimeString() : "Class mode ON"}</b></p>
       <button id="tg" class="${C.enabled ? "bad" : "ok"}">${C.enabled ? "Turn OFF" : "Turn ON"}</button>
       <div class="mut" style="margin-top:8px">Pause the whole class for:</div>${pausePicker("pc")}<button id="pgo" class="alt">Pause class</button>${paused ? '<button id="p0">End pause</button>' : ""}
@@ -364,10 +385,17 @@ function openClass(u, id, isOwner = true) {
       await updateDoc(doc(db, "classes", id, "requests", b.dataset.d), { status: "denied" }); await log("Denied a request"); }));
   };
   cl.push(onSnapshot(ref, s => { C = s.data(); draw(); }));
-  cl.push(onSnapshot(collection(db, "classes", id, "requests"), s => { reqs = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => b.at - a.at); draw(); }));
+  let reqFirst = true, recFirst = true;
+  cl.push(onSnapshot(collection(db, "classes", id, "requests"), s => {
+    if (!reqFirst) s.docChanges().forEach(ch => {
+      const r = ch.doc.data();
+      if (ch.type === "added" && r.status === "pending") notify("New request", r.type === "app" ? (r.name || r.pkg) + " (app request)" : r.type === "student" ? (r.email || "A student") + " asks for a " + r.minutes + " min pause" : "The class president asks for a " + r.minutes + " min pause");
+    });
+    reqFirst = false; reqs = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => b.at - a.at); draw(); }));
   cl.push(onSnapshot(collection(db, "classes", id, "log"), s => { logs = s.docs.map(d => d.data()).sort((a, b) => b.at - a.at); draw(); }));
   cl.push(onSnapshot(collection(db, "classes", id, "students"), s => { studs = s.docs.map(d => ({ id: d.id, ...d.data() })); drawStudents(); drawRecords(); drawAttention(); }));
-  cl.push(onSnapshot(query(collection(db, "classes", id, "records"), orderBy("at", "desc"), limit(500)), s => { recs = s.docs.map(d => d.data()); drawRecords(); drawAttention(); }));
+  cl.push(onSnapshot(query(collection(db, "classes", id, "records"), orderBy("at", "desc"), limit(500)), s => { if (!recFirst) s.docChanges().forEach(ch => { const r = ch.doc.data(); if (ch.type === "added" && r.type === "tamper") notify("Security alert", (r.email || "A student") + ": " + r.text); });
+    recFirst = false; recs = s.docs.map(d => d.data()); drawRecords(); drawAttention(); }));
   cl.push(onSnapshot(collection(db, "classes", id, "apps"), s => { appsSeen = s.docs.map(d => d.data()); if (C) draw(); }, () => {}));
   cl.push(onSnapshot(collection(db, "classes", id, "surveys"), s => { surveys = s.docs.map(d => ({ id: d.id, ...d.data() })); drawRecords(); }, () => {}));
   cl.push(onSnapshot(doc(db, "classes", id, "private", "pin"), s => { pinDoc = s.exists() ? s.data().pin : ""; if (C) draw(); }, () => {}));
@@ -376,30 +404,57 @@ function openClass(u, id, isOwner = true) {
 
 /* ---------------- CLASS PRESIDENT ---------------- */
 function president(u) {
-  app.innerHTML = header(u) + `<main>${downloadCard()}<div class="card"><h3>Your ID</h3><p class="mut">Your teacher can make you class president from their Students tab. If they ask, send them this ID.</p>
+  app.innerHTML = header(u) + `<main>${downloadCard()}${notifCard()}<div class="card"><h3>Your ID</h3><p class="mut">Your teacher can make you class president from their Students tab. If they ask, send them this ID.</p>
     <input readonly value="${u.uid}" onclick="this.select()"></div>
     <div class="card"><h3>Class</h3><input id="code" placeholder="Class code" value="${esc(localStorage.code || "")}"><button id="go">Open class</button></div><div id="cls"></div></main>`;
   $("out").onclick = () => signOut(auth);
   $("go").onclick = () => { localStorage.code = $("code").value.trim().toUpperCase(); openAsPresident(u, localStorage.code); };
+  bindNotif();
   if (localStorage.code) openAsPresident(u, localStorage.code);
 }
 
 function openAsPresident(u, id) {
-  stop(cl); let C = null, reqs = [];
+  stop(cl); let C = null, reqs = [], appsSeen = [], note = "", noteBad = false, first = true;
+  const found = () => {
+    const m = new Map(), have = new Set(((C && C.allowed) || []).map(a => a.pkg));
+    appsSeen.forEach(d => String(d.apps || "").split("\n").forEach(line => { const [pkg, name] = line.split("\t"); if (pkg && !have.has(pkg)) m.set(pkg, { pkg, name: name || pkg }); }));
+    return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  };
   const draw = () => {
     if (!C) return $("cls").innerHTML = `<p class="err">Class not found.</p>`;
     $("cls").innerHTML = `<div class="card"><h3>${esc(C.name)}</h3>
       <p>Schedule: <b>${fmt(C.startMin)} - ${fmt(C.endMin)}</b> (${daysText(C.days)}) &middot; ${C.enabled ? "ON" : "OFF"}</p>
       <div class="mut">Allowed apps</div>${C.allowed.map(a => `<span class="tag">${esc(a.name)}</span> `).join("")}
       ${C.presidentUid !== u.uid ? '<p class="err">Your teacher has not made you class president yet. Send them your ID above.</p>' : ""}</div>
-    <div class="card"><h3>Request an app</h3><input id="an" placeholder="App name"><input id="ap" placeholder="Package name (e.g. com.duolingo)"><input id="ar" placeholder="Reason"><button id="sa">Send request</button></div>
+    <div class="card"><h3>Request an app</h3><p class="mut">Pick an app that is installed on students' phones, or choose Other.</p>
+      <select id="apick"><option value="">Choose an app...</option>${found().map(a => `<option value="${esc(a.pkg)}">${esc(a.name)}</option>`).join("")}<option value="__other">Other (type it)</option></select>
+      <div id="oth" style="display:none"><input id="an" placeholder="App name"><input id="ap" placeholder="Package name (e.g. com.duolingo)"></div>
+      <input id="ar" placeholder="Reason"><button id="sa">Send request</button></div>
     <div class="card"><h3>Request a pause</h3><select id="pm"><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select><input id="pr" placeholder="Reason"><button id="sp">Send request</button></div>
-    <div class="card"><h3>My requests</h3>${reqs.map(r => `<div class="row"><span>${r.type === "app" ? esc(r.name) : r.minutes + " min pause"}</span><span class="tag">${r.status}</span></div>`).join("") || '<p class="mut">None yet</p>'}</div>`;
-    const send = d => guard(() => addDoc(collection(db, "classes", id, "requests"), { ...d, by: u.uid, status: "pending", at: Date.now() }));
-    $("sa").onclick = () => { const pkg = $("ap").value.trim(); if (pkg) send({ type: "app", pkg, name: $("an").value.trim() || pkg, reason: $("ar").value.trim() })(); };
-    $("sp").onclick = () => send({ type: "pause", minutes: +$("pm").value, reason: $("pr").value.trim() })();
+    ${note ? `<p class="${noteBad ? "err" : "mut"}" style="margin:0 0 12px"><b>${esc(note)}</b></p>` : ""}
+    <div class="card"><h3>My requests</h3>${reqs.map(r => `<div class="row"><span>${r.type === "app" ? esc(r.name) : r.minutes + " min pause"}</span><span class="tag" style="${r.status === "approved" ? "background:#DCFCE7;color:#166534" : r.status === "denied" ? "background:#FEE2E2;color:#991B1B" : ""}">${r.status}</span></div>`).join("") || '<p class="mut">None yet</p>'}</div>`;
+    const sel = $("apick");
+    sel.onchange = () => { $("oth").style.display = sel.value === "__other" ? "" : "none"; };
+    const send = async d => {
+      try { await addDoc(collection(db, "classes", id, "requests"), { ...d, by: u.uid, status: "pending", at: Date.now() }); note = "Request sent. Your teacher will approve or deny it."; noteBad = false; }
+      catch (e) { note = "Could not send: " + e.message + (C.presidentUid !== u.uid ? " (Your teacher has not made you class president yet.)" : ""); noteBad = true; }
+      draw();
+    };
+    $("sa").onclick = () => {
+      let pkg = sel.value, name = sel.options[sel.selectedIndex].text;
+      if (!pkg) { note = "Choose an app first."; noteBad = true; return draw(); }
+      if (pkg === "__other") { pkg = $("ap").value.trim(); name = $("an").value.trim() || pkg; if (!pkg) { note = "Type the package name, or pick an app from the list."; noteBad = true; return draw(); } }
+      send({ type: "app", pkg, name, reason: $("ar").value.trim() });
+    };
+    $("sp").onclick = () => send({ type: "pause", minutes: +$("pm").value, reason: $("pr").value.trim() });
   };
   cl.push(onSnapshot(doc(db, "classes", id), s => { C = s.exists() ? s.data() : null; draw(); }, () => { C = null; draw(); }));
-  cl.push(onSnapshot(query(collection(db, "classes", id, "requests"), where("by", "==", u.uid)),
-    s => { reqs = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => b.at - a.at); if (C) draw(); }, () => {}));
+  cl.push(onSnapshot(collection(db, "classes", id, "apps"), s => { appsSeen = s.docs.map(d => d.data()); if (C) draw(); }, () => {}));
+  cl.push(onSnapshot(query(collection(db, "classes", id, "requests"), where("by", "==", u.uid)), s => {
+    if (!first) s.docChanges().forEach(ch => {
+      const r = ch.doc.data();
+      if (ch.type === "modified" && r.status !== "pending") notify("Request " + r.status, (r.type === "app" ? r.name : r.minutes + " min pause") + " was " + r.status);
+    });
+    first = false; reqs = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => b.at - a.at); if (C) draw();
+  }, () => {}));
 }
